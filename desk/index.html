@@ -1,0 +1,56 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">
+<title>시장 한눈에 · 날짜별 보관함</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#142941;font:14px system-ui,sans-serif;display:flex;flex-direction:column;height:100vh;height:100dvh}
+header{padding:7px 12px;background:#eef4f9;display:flex;align-items:center;gap:8px;border-bottom:1px solid #d2deea}
+select,button{font:inherit;color:inherit;border:1px solid #b9cddd;border-radius:7px;padding:6px;background:white;min-width:0}
+select{max-width:65vw}button{cursor:pointer}small{margin-left:auto;color:#586a7f}iframe{flex:1;width:100%;border:0}p{padding:12px} @media(max-width:590px){small{display:none}}
+</style>
+<header><select id="date" aria-label="자료 날짜"></select><button id="latest">최신</button><small>날짜별 보관함 · 항목별 기준일 확인</small></header>
+<p id="state">저장 자료를 여는 중입니다.</p>
+<iframe hidden title="시장 한눈에" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"></iframe>
+<script>
+const frame=document.querySelector('iframe'),date=document.querySelector('#date'),state=document.querySelector('#state');
+let key,archive,active,seq=0;
+async function readPart(id){
+ const r=await fetch('./'+id+'.bin'+(id==='archive'?'?v='+Date.now():''),{cache:'no-store',referrerPolicy:'no-referrer'});
+ if(!r.ok)throw Error('fetch');
+ const b=new Uint8Array(await r.arrayBuffer());
+ const buf=await crypto.subtle.decrypt({name:'AES-GCM',iv:b.slice(0,12),additionalData:new TextEncoder().encode(id)},key,b.slice(12));
+ return new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).json()
+}
+async function openDay(){
+ const id=++seq;
+ frame.hidden=true;state.hidden=false;state.textContent='날짜별 자료를 불러오고 있습니다.';
+ const day=date.value;active=archive.days[day];
+ try{
+
+ if(active){
+   const page=await readPart(active.main);
+   if(id!==seq)return;
+   frame.srcdoc=page;
+ }else {frame.removeAttribute('srcdoc');frame.src='../'+day+'/index.html';}
+ frame.hidden=false;state.hidden=true
+ }catch{if(id===seq)state.textContent='해당 날짜 자료를 열지 못했습니다. 잠시 후 최신을 눌러주세요.'}
+}
+window.addEventListener('message',async e=>{
+ if(e.source!==frame.contentWindow||!active||!['quarter','daily','supply'].includes(e.data?.part))return;
+ const part=e.data.part,n=seq;
+ let data;
+ try{data=await readPart(active[part])}catch{}
+ if(seq===n)frame.contentWindow.postMessage({part,data},'*')
+});
+async function start(){
+ try{
+ const raw=location.hash.slice(1).replaceAll('-','+').replaceAll('_','/');
+ if(raw.length!==43)throw Error('key');
+ key=await crypto.subtle.importKey('raw',Uint8Array.from(atob(raw+'='),c=>c.charCodeAt(0)),{name:'AES-GCM'},false,['decrypt']);
+ archive=await readPart('archive');
+ date.replaceChildren();
+ for(const day of Object.keys(archive.days).sort().reverse())date.add(new Option(day+' · 통합 보드',day));
+ for(const day of archive.notes)if(!archive.days[day])date.add(new Option(day+' · 데일리노트',day));
+ await openDay()
+ }catch{state.hidden=false;state.textContent='리서치봇이 보낸 열람 링크 전체를 최신 Safari 또는 Chrome에서 열어주세요.'}
+}
+date.onchange=openDay;document.querySelector('#latest').onclick=start;start();
+</script></html>
