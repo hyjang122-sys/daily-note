@@ -11,7 +11,21 @@ select{max-width:65vw}button{cursor:pointer}small{margin-left:auto;color:#586a7f
 <iframe hidden title="시장 한눈에" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"></iframe>
 <script>
 const frame=document.querySelector('iframe'),date=document.querySelector('#date'),state=document.querySelector('#state');
-let key,archive,active,seq=0;
+let key,archive,active,seq=0,selection=null,loading=false;
+const pinned=()=>new URL(location.href).searchParams.get('day');
+const info=document.querySelector('header small');
+function setDay(day){
+ const url=new URL(location.href);
+ if(day)url.searchParams.set('day',day);else url.searchParams.delete('day');
+ history.replaceState(null,'',url);
+}
+function options(keep){
+ const all=[...new Set([...Object.keys(archive.days),...archive.notes])].sort().reverse();
+ date.replaceChildren(...all.map(d=>new Option(d+(archive.days[d]?' · 통합 보드':' · 노트'),d)));
+ if(keep&&all.includes(keep))date.value=keep;
+ else if(keep){state.hidden=false;state.textContent='해당 날짜 자료가 없습니다.';frame.hidden=true;return false}
+ return true
+}
 async function readPart(id){
  const r=await fetch('./'+id+'.bin'+(id==='archive'?'?v='+Date.now():''),{cache:'no-store',referrerPolicy:'no-referrer'});
  if(!r.ok)throw Error('fetch');
@@ -22,7 +36,7 @@ async function readPart(id){
 async function openDay(){
  const id=++seq;
  frame.hidden=true;state.hidden=false;state.textContent='날짜별 자료를 불러오고 있습니다.';
- const day=date.value;active=archive.days[day];
+ const day=date.value;active=archive.days[day];selection=null;info.textContent='날짜별 보관함 · 항목별 기준일 확인';
  try{
 
  if(active){
@@ -34,10 +48,21 @@ async function openDay(){
  }catch{if(id===seq)state.textContent='해당 날짜 자료를 열지 못했습니다. 잠시 후 최신을 눌러주세요.'}
 }
 window.addEventListener('message',async e=>{
- if(e.source!==frame.contentWindow||!active||!['quarter','daily','supply'].includes(e.data?.part))return;
+ if(e.source!==frame.contentWindow||!active)return;
+ if(e.data?.type==='deskReady'){
+   if(selection)frame.contentWindow.postMessage({type:'deskRestore',selection},'*');
+   return;
+ }
+ if(e.data?.type==='deskFocus'){selection=e.data.selection;return}
+ if(!['quarter','daily','supply'].includes(e.data?.part))return;
  const part=e.data.part,n=seq;
  let data;
- try{data=await readPart(active[part])}catch{}
+ try{data=await readPart(active[part])}catch{
+   try{
+     const index=await readPart('archive'),newId=index.days[date.value]?.[part];
+     if(n===seq&&newId&&newId!==active[part])data=await readPart(newId);
+   }catch{}
+ }
  if(seq===n)frame.contentWindow.postMessage({part,data},'*')
 });
 async function start(){
@@ -46,11 +71,33 @@ async function start(){
  if(raw.length!==43)throw Error('key');
  key=await crypto.subtle.importKey('raw',Uint8Array.from(atob(raw+'='),c=>c.charCodeAt(0)),{name:'AES-GCM'},false,['decrypt']);
  archive=await readPart('archive');
- date.replaceChildren();
- for(const day of Object.keys(archive.days).sort().reverse())date.add(new Option(day+' · 통합 보드',day));
- for(const day of archive.notes)if(!archive.days[day])date.add(new Option(day+' · 데일리노트',day));
- await openDay()
+ if(options(pinned()))await openDay()
  }catch{state.hidden=false;state.textContent='리서치봇이 보낸 열람 링크 전체를 최신 Safari 또는 Chrome에서 열어주세요.'}
 }
-date.onchange=openDay;document.querySelector('#latest').onclick=start;start();
+async function refresh(){
+ if(loading||!key||!archive||document.hidden)return;
+ loading=true;
+ const n=seq;
+ try{
+   const index=await readPart('archive');
+   if(seq!==n)return;
+   const day=date.value,updated=index.days[day];
+   const latest=Object.keys(index.days).sort().at(-1);
+   if(!pinned()&&latest>day&&!selection?.detail){
+      archive=index;if(options(latest))await openDay();return
+   }
+   if(!updated||updated.main===active?.main)return;
+   if(selection?.detail){info.textContent='새 자료 있음 · 오늘 화면으로 돌아가면 갱신';return}
+   const page=await readPart(updated.main);
+   if(seq!==n||selection?.detail)return;
+   archive=index;active=updated;seq++;options(day);
+   frame.srcdoc=page;frame.hidden=false;state.hidden=true;
+   info.textContent='최신 관측 반영 · '+new Date().toLocaleTimeString('ko-KR')
+ }catch{info.textContent='갱신 대기 · 기존 화면 유지'}finally{loading=false}
+}
+date.onchange=()=>{setDay(date.value);openDay()};
+document.querySelector('#latest').onclick=()=>{setDay(null);start()};
+setInterval(refresh,120000);
+document.addEventListener('visibilitychange',refresh);
+start();
 </script></html>
